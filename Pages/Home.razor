@@ -1,0 +1,145 @@
+@page "/"
+@using AnalyzeChat.Services
+@inject OllamaClient OllamaClient
+
+<div class="chat-container">
+    <div class="chat-header">
+        <h2>AnalyzeChat</h2>
+        <div class="model-badge">Using: @SelectedModel</div>
+    </div>
+
+    <div class="message-list">
+        @foreach (var msg in Messages)
+        {
+            <div class="message @(msg.IsUser ? "user" : "ai")">
+                <div class="message-bubble">@msg.Text</div>
+            </div>
+        }
+        @if (IsLoading)
+        {
+            <div class="message ai">
+                <div class="message-bubble typing">...</div>
+            </div>
+        }
+    </div>
+
+    <div class="input-area">
+        <input @bind="CurrentPrompt" @onkeyup="HandleKeyUp" placeholder="Type a message..." disabled="@IsLoading" />
+        <button @onclick="SendPrompt" disabled="@IsLoading">Send</button>
+    </div>
+
+    <div class="settings-drawer">
+        <div style="display: flex; align-items: center; gap: 1.5rem; flex-wrap: wrap;">
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
+                <input type="checkbox" @bind="UseOverrides" /> <span>Enable Overrides</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
+                <input type="checkbox" @bind="JustTheAnswer" /> <span>Just the answer</span>
+            </label>
+            
+            @if (UseOverrides)
+            {
+                <div style="display: flex; align-items: center; gap: 1rem; border-left: 2px solid #ddd; padding-left: 1.5rem; margin-left: 0.5rem;">
+                    <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; color: #4f46e5;">
+                        <input type="checkbox" @bind="OverrideJson" /> <span>Force JSON</span>
+                    </label>
+                    <div style="display: flex; align-items: center; gap: 0.5rem;">
+                        <span style="font-size: 0.75rem; color: #666;">Temp:</span>
+                        <input type="range" min="0" max="1" step="0.1" @bind="OverrideTemp" style="width: 80px;" />
+                        <span style="font-size: 0.75rem; font-family: monospace; min-width: 25px;">@OverrideTemp.ToString("F1")</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 0.5rem;">
+                        <span style="font-size: 0.75rem; color: #666;">Top-K:</span>
+                        <input type="number" @bind="OverrideTopK" style="width: 50px; border: 1px solid #ddd; border-radius: 4px; padding: 2px 5px;" />
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="model-selector">
+        <select @bind="SelectedModel">
+            <option value="qwen3:8b">qwen3:8b</option>
+            <option value="llama3.2">llama3.2</option>
+            <option value="mistral">mistral</option>
+        </select>
+    </div>
+</div>
+
+<style>
+    .chat-container { display: flex; flex-direction: column; height: 100vh; max-width: 800px; margin: 0 auto; background: #fff; box-shadow: 0 0 20px rgba(0,0,0,0.1); }
+    .chat-header { padding: 1rem; border-bottom: 1px solid #eee; display: flex; justify-content: space-between; align-items: center; }
+    .model-badge { font-size: 0.8rem; background: #eef2ff; color: #4f46e5; padding: 4px 12px; border-radius: 12px; font-weight: 600; }
+    .message-list { flex: 1; overflow-y: auto; padding: 1.5rem; display: flex; flex-direction: column; gap: 1rem; }
+    .message { display: flex; }
+    .message.user { justify-content: flex-end; }
+    .message-bubble { padding: 0.8rem 1.2rem; border-radius: 18px; max-width: 70%; font-size: 0.95rem; line-height: 1.4; }
+    .user .message-bubble { background: #4f46e5; color: white; border-bottom-right-radius: 4px; }
+    .ai .message-bubble { background: #f3f4f6; color: #1f2937; border-bottom-left-radius: 4px; }
+    .input-area { padding: 1.5rem; border-top: 1px solid #eee; display: flex; gap: 0.5rem; }
+    input { flex: 1; padding: 0.8rem 1.2rem; border: 1px solid #ddd; border-radius: 25px; outline: none; transition: border-color 0.2s; }
+    input:focus { border-color: #4f46e5; }
+    button { padding: 0.8rem 1.5rem; background: #4f46e5; color: white; border: none; border-radius: 25px; font-weight: 600; cursor: pointer; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    .model-selector { padding: 0.5rem 1.5rem; background: #f9fafb; border-top: 1px solid #eee; text-align: right; }
+    select { padding: 4px 8px; border-radius: 4px; font-size: 0.8rem; }
+    .settings-drawer { padding: 0.5rem 1.5rem; background: #f0f4ff; border-top: 1px solid #dee2e6; color: #4f46e5; font-weight: 600; font-size: 0.9rem; }
+</style>
+
+@code {
+    private string SelectedModel { get; set; } = "qwen3:8b";
+    private string CurrentPrompt { get; set; } = "";
+    private bool IsLoading { get; set; } = false;
+    private List<ChatMessage> Messages { get; set; } = new();
+
+    private bool UseOverrides { get; set; } = false;
+    private bool JustTheAnswer { get; set; } = false;
+    private bool OverrideJson { get; set; } = false;
+    private double OverrideTemp { get; set; } = 0.5;
+    private int OverrideTopK { get; set; } = 40;
+
+    private async Task SendPrompt()
+    {
+        if (string.IsNullOrWhiteSpace(CurrentPrompt) || IsLoading) return;
+
+        var prompt = CurrentPrompt;
+        if (JustTheAnswer) prompt += " (Just the answer, no conversation)";
+        
+        CurrentPrompt = "";
+        
+        try 
+        {
+            Messages.Add(new ChatMessage { Text = prompt, IsUser = true });
+            IsLoading = true;
+            StateHasChanged(); // Force UI to show User message and "Thinking..." state
+
+            double? temp = UseOverrides ? OverrideTemp : null;
+            int? topK = UseOverrides ? OverrideTopK : null;
+            bool? useJson = UseOverrides ? OverrideJson : null;
+
+            var response = await OllamaClient.GenerateResponseAsync(SelectedModel, prompt, temp, topK, useJson);
+            
+            Messages.Add(new ChatMessage { Text = response, IsUser = false });
+        }
+        catch (Exception ex)
+        {
+            Messages.Add(new ChatMessage { Text = $"Fatal Error: {ex.Message}", IsUser = false });
+        }
+        finally 
+        {
+            IsLoading = false;
+            StateHasChanged(); // Final refresh to clear loading state
+        }
+    }
+
+    private void HandleKeyUp(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") SendPrompt();
+    }
+
+    public class ChatMessage
+    {
+        public string Text { get; set; } = "";
+        public bool IsUser { get; set; }
+    }
+}
